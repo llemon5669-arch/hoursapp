@@ -1,6 +1,49 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { supabase } from "./supabase.js";
+function Auth({ onLogin }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isSignup, setIsSignup] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-const volCats = ['Community service','Tutoring / mentoring','Food bank','Animal shelter','Crisis support','Environmental','Other'];
+  async function handleSubmit() {
+    setLoading(true);
+    setError('');
+    if (isSignup) {
+      const { error } = await supabase.auth.signUp({ email, password });
+      if (error) setError(error.message);
+      else setError('Check your email to confirm your account!');
+    } else {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) setError(error.message);
+      else onLogin(data.user);
+    }
+    setLoading(false);
+  }
+
+  return (
+    <div style={{ maxWidth: 400, margin: '60px auto', padding: '32px 24px', background: '#fff', borderRadius: 16, border: '1px solid #eee', fontFamily: 'system-ui, sans-serif' }}>
+      <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6, color: '#222' }}>📋 HoursApp</h2>
+      <p style={{ fontSize: 13, color: '#aaa', marginBottom: 24 }}>{isSignup ? 'Create your account' : 'Sign in to your account'}</p>
+      <div style={{ marginBottom: 12 }}>
+        <label style={{ fontSize: 12, color: '#888', display: 'block', marginBottom: 4 }}>Email</label>
+        <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@email.com" style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #ddd', fontSize: 13 }} />
+      </div>
+      <div style={{ marginBottom: 16 }}>
+        <label style={{ fontSize: 12, color: '#888', display: 'block', marginBottom: 4 }}>Password</label>
+        <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1px solid #ddd', fontSize: 13 }} />
+      </div>
+      {error && <p style={{ fontSize: 12, color: error.includes('Check') ? 'green' : 'red', marginBottom: 12 }}>{error}</p>}
+      <button onClick={handleSubmit} disabled={loading} style={{ width: '100%', padding: 11, borderRadius: 10, background: '#7F77DD', color: '#fff', border: 'none', fontSize: 14, fontWeight: 600, cursor: 'pointer', marginBottom: 12 }}>
+        {loading ? 'Loading...' : isSignup ? 'Create account' : 'Sign in'}
+      </button>
+      <p style={{ fontSize: 12, color: '#aaa', textAlign: 'center', cursor: 'pointer' }} onClick={() => setIsSignup(!isSignup)}>
+        {isSignup ? 'Already have an account? Sign in' : "Don't have an account? Sign up"}
+      </p>
+    </div>
+  );
+}const volCats = ['Community service','Tutoring / mentoring','Food bank','Animal shelter','Crisis support','Environmental','Other'];
 const clinCats = ['Patient care','Clinical shadowing','Research','Hospital volunteering','Scribing','Simulation lab','Other'];
 
 const presets = [
@@ -28,7 +71,26 @@ function darken(hex, amt) {
 }
 
 export default function App() {
-  const [entries, setEntries] = useState([]);
+  const [user, setUser] = useState(null);
+
+useEffect(() => {
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    setUser(session?.user ?? null);
+    if (session?.user) loadEntries(session.user.id);
+  });
+  supabase.auth.onAuthStateChange((_event, session) => {
+    setUser(session?.user ?? null);
+    if (session?.user) loadEntries(session.user.id);
+  });
+}, []);
+
+async function loadEntries(userId) {
+  const { data, error } = await supabase.from('entries').select('*').eq('user_id', userId).order('date', { ascending: false });
+  if (!error) setEntries(data);
+}
+
+
+const [entries, setEntries] = useState([]);
   const [mode, setModeState] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
   const [viewMode, setViewMode] = useState('cards');
@@ -49,14 +111,20 @@ export default function App() {
 
   const cats = type === 'clinical' ? clinCats : volCats;
 
-  function addEntry() {
+  async function addEntry() {
     if (!org || !date || !hours || isNaN(parseFloat(hours))) return alert('Please fill in organization, date, and hours.');
-    setEntries(prev => [{ id: Date.now(), org, date, hours: parseFloat(hours), type, cat, notes }, ...prev]);
+    const newEntry = { org, date, hours: parseFloat(hours), type, cat, notes, user_id: user.id };
+    const { data, error } = await supabase.from('entries').insert([newEntry]).select();
+    if (error) return alert('Error saving entry: ' + error.message);
+    setEntries(prev => [data[0], ...prev]);
     setOrg(''); setHours(''); setNotes('');
   }
+  
 
-  function deleteEntry(id) { setEntries(prev => prev.filter(e => e.id !== id)); }
-
+async function deleteEntry(id) {
+    await supabase.from('entries').delete().eq('id', id);
+    setEntries(prev => prev.filter(e => e.id !== id));
+  }
   function getFiltered() {
     let list = [...entries];
     if (mode !== 'all') list = list.filter(e => e.type === mode);
@@ -87,13 +155,13 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
-  const volHrs = entries.filter(e => e.type === 'volunteer').reduce((s,e) => s+e.hours, 0);
-  const clinHrs = entries.filter(e => e.type === 'clinical').reduce((s,e) => s+e.hours, 0);
+  const volHrs = entries.filter(e => e.type === 'volunteer').reduce((s,e) => s+parseFloat(e.hours||0), 0);
+const clinHrs = entries.filter(e => e.type === 'clinical').reduce((s,e) => s+parseFloat(e.hours||0), 0);
   const pv = Math.min(100, Math.round((volHrs/Math.max(1,goalVol))*100));
   const pc = Math.min(100, Math.round((clinHrs/Math.max(1,goalClin))*100));
   const filtered = getFiltered();
   const visibleCats = [...new Set((mode === 'all' ? entries : entries.filter(e => e.type === mode)).map(e => e.cat))];
-
+if (!user) return <Auth onLogin={setUser} />;
   const s = {
     app: { maxWidth: 480, margin: '0 auto', padding: '20px 16px', fontFamily: 'system-ui, sans-serif', minHeight: '100vh' },
     modeRow: { display: 'flex', gap: 8, marginBottom: 20 },
@@ -237,7 +305,10 @@ export default function App() {
       <div style={s.section}>
         <div style={s.sectionHeader}>
           <div style={s.sectionTitle}>📋 <span>{mode === 'all' ? 'All entries' : mode === 'volunteer' ? 'Volunteer entries' : 'Clinical entries'}</span></div>
-          <button style={s.exportBtn} onClick={exportCSV}>⬇ Export CSV</button>
+          <div style={{display:'flex', gap:8}}>
+  <button style={s.exportBtn} onClick={exportCSV}>⬇ Export CSV</button>
+  <button style={s.exportBtn} onClick={() => supabase.auth.signOut()}>Sign out</button>
+</div>
         </div>
         <div style={s.tabRow}>
           {['cards','table'].map(v => (
@@ -261,7 +332,7 @@ export default function App() {
                   <span style={s.entryName}>{e.org}</span>
                   <span style={s.badge}>{e.type}</span>
                   <span style={s.badgeCat}>{e.cat}</span>
-                  <span style={s.entryHrs}>{e.hours % 1 === 0 ? e.hours : e.hours.toFixed(1)} hrs</span>
+                  <span style={s.entryHrs}>{parseFloat(e.hours) % 1 === 0 ? parseFloat(e.hours) : parseFloat(e.hours).toFixed(1)} hrs</span>
                 </div>
                 <div style={s.entryMeta}>{e.date}</div>
                 {e.notes && <div style={s.entryNotes}>{e.notes}</div>}
